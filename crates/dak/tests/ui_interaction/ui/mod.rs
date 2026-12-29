@@ -70,7 +70,7 @@ const ITEM_H: f32 = 36.0;
 const NOTICE_H: f32 = 68.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Screen { Chats, Starred, NewGroup, You(Page) }
+pub enum Screen { Chats, Updates, Communities, Calls, Starred, NewGroup, You(Page) }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter { All, Unread, Groups, Archived }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub enum Menu { App, Chat { id: String }, Message(String), React(String), Delete
     /// The rest is about the open chat: the menu behind its three dots, and what that opens.
     /// Who reacted to a message.
     Reactions(String),
-    Thread, Info, Find, Disappearing, CallLink, JoinCall, Sure(Sure),
+    Thread, Info, Profile(String), Status(usize), Find, Disappearing, CallLink, JoinCall, Sure { chat: String, what: Sure }, BulkDelete(Vec<String>),
     /// Our own profile photo: what can be done with it, and whether to remove it.
     OwnPhoto, DropPhoto,
     /// Somebody's photo over the whole window.
@@ -201,6 +201,9 @@ pub enum Message {
     JoinLinkPrompt(String),
     /// The call link typed into the join dialog.
     JoinInput(String),
+    ChannelInput(String),
+    JoinChannel,
+    OpenStatus(usize),
     /// Joins a call link, optionally with our camera on.
     JoinCall { link: String, video: bool },
     /// Controls the call on screen.
@@ -214,8 +217,9 @@ pub enum Message {
     HideDots,
     /// Periodically re-subscribes presence so a missed update cannot leave stale status.
     PresenceRefresh,
-    Unblock,
-    Sure(Sure),
+    Unblock(String),
+    Sure { chat: String, what: Sure },
+    BulkDelete(Vec<String>),
     ForwardQuery(String),
     ForwardTo(String),
     Copy(String),
@@ -1941,6 +1945,25 @@ impl App {
                 return operation::focus(JOIN);
             }
             Message::JoinInput(value) => self.join_link = value.chars().filter(|c| !c.is_control()).take(512).collect(),
+            Message::ChannelInput(s) => self.side.channel_link = s,
+            Message::JoinChannel => {
+                let link = self.side.channel_link.trim().to_owned();
+                if !link.is_empty() {
+                    self.tell(Command::JoinChannel { link });
+                }
+            }
+            Message::OpenStatus(idx) => {
+                if let Some(s) = self.side.statuses.get(idx) {
+                    if s.path.is_none()
+                        && matches!(s.kind.as_str(), "image" | "video" | "gif")
+                        && self.link == Link::Open
+                        && self.fetching.insert(s.id.clone())
+                    {
+                        self.tell(Command::Download { chat: "status@broadcast".into(), id: s.id.clone() });
+                    }
+                    self.menu = Some(Menu::Status(idx));
+                }
+            }
             Message::JoinCall { link, video } => {
                 let task = self.start_join_call(link, video);
                 self.sync_platform_call();
@@ -1977,19 +2000,27 @@ impl App {
                 }
                 return self.pump_avatars();
             }
-            Message::Unblock => if let Some(t) = &self.thread { self.tell(Command::Block { chat: t.chat.clone(), blocked: false }) },
-            Message::Sure(what) => {
+            Message::Unblock(chat) => self.tell(Command::Block { chat, blocked: false }),
+            Message::Sure { chat, what } => {
                 self.menu = None;
-                let Some(chat) = self.thread.as_ref().map(|t| t.chat.clone()) else { return Task::none() };
                 match what {
                     Sure::Block => self.tell(Command::Block { chat, blocked: true }),
                     Sure::Clear => self.tell(Command::Clear { chat }),
                     Sure::Leave => self.tell(Command::Leave { chat }),
                     Sure::Delete => {
+                        let open = self.thread.as_ref().is_some_and(|t| t.chat == chat);
                         self.tell(Command::DeleteChat { chat });
-                        return self.update(Message::Close);
+                        if open { return self.update(Message::Close); }
                     }
                 }
+            }
+            Message::BulkDelete(ids) => {
+                self.menu = None;
+                let open = self.thread.as_ref().is_some_and(|t| ids.iter().any(|id| id == &t.chat));
+                for chat in ids {
+                    self.tell(Command::DeleteChat { chat });
+                }
+                if open { return self.update(Message::Close); }
             }
             Message::ForwardQuery(q) => self.forward_query = q,
             Message::ForwardTo(to) => {
@@ -2235,6 +2266,10 @@ impl App {
                 return Task::batch([watch, self.pump_avatars()]);
             }
             Update::Changed { chats, in_chats, merged } => {
+                if self.screen == Screen::Updates {
+                    self.side.statuses = self.store.statuses().unwrap_or_default();
+                    self.side.channels = self.store.channels().unwrap_or_default();
+                }
                 let mut renamed = None;
                 for (from, to) in merged {
                     if let Some(t) = &mut self.thread {
@@ -2346,6 +2381,21 @@ impl App {
                 return self.type_in(url);
             },
             Update::Call(info) => {
+                let _ = self.store.record_call(
+                    &info.id,
+                    info.chat.as_deref(),
+                    match info.direction {
+                        crate::protocol::CallDirection::Incoming => "incoming",
+                        crate::protocol::CallDirection::Outgoing => "outgoing",
+                    },
+                    info.group,
+                    info.video,
+                    chrono::Utc::now().timestamp(),
+                    info.reason.as_deref(),
+                );
+                if self.screen == Screen::Calls {
+                    self.side.calls = self.store.recent_calls().unwrap_or_default();
+                }
                 let task = self.call_update(info);
                 self.sync_platform_call();
                 return task;
@@ -2413,6 +2463,11 @@ impl App {
             Update::Account(a) => self.side.account = Some(a),
             Update::FullPhoto { chat, path } => if matches!(&self.menu, Some(Menu::Photo(id)) if *id == chat) { return panels::look(chat, path.into(), true); },
             Update::GroupMade { chat } => return self.open(chat),
+            Update::ChannelJoined { chat } => {
+                self.side.channel_link.clear();
+                self.side.channels = self.store.channels().unwrap_or_default();
+                return self.open(chat);
+            }
             Update::Problem(s) => self.problem = Some(s),
             Update::Versions { baileys } => self.baileys = baileys,
             Update::Wiped => {
@@ -3101,7 +3156,7 @@ mod tests {
     fn avatar_store(count: usize) -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("dak.db")).unwrap();
-        let chats: Vec<crate::protocol::Chat> = (0..count).map(|i| crate::protocol::Chat { blocked: None, disappearing: None,
+        let chats: Vec<crate::protocol::Chat> = (0..count).map(|i| crate::protocol::Chat { blocked: None, disappearing: None, community: None, parent: None,
             id: format!("{}@s.whatsapp.net", 1000 + i),
             name: Some(format!("Person {i}")),
             ts: Some(1000 + i as i64),

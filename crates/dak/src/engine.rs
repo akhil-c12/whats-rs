@@ -57,6 +57,7 @@ pub enum Command {
     /// A square JPEG, or `None` to remove the photo.
     OwnPhoto { path: Option<PathBuf> },
     Group { name: String, people: Vec<String> },
+    JoinChannel { link: String },
     Pair { phone: String },
     Connect,
     Logout,
@@ -96,6 +97,7 @@ pub enum Update {
     FullPhoto { chat: String, path: String },
     Account(Account),
     GroupMade { chat: String },
+    ChannelJoined { chat: String },
     Problem(String),
     Versions { baileys: String },
     Wiped,
@@ -161,6 +163,7 @@ enum Asked {
     /// A change to the account, which is read again either way.
     Change(&'static str),
     Group,
+    Channel,
     Action(&'static str),
     /// Puts the chat back as it was if WhatsApp refuses.
     Flag { chat: String, was: Flag },
@@ -559,6 +562,7 @@ impl Engine {
             },
             Asked::Change(_) => self.command(Command::Account),
             Asked::Group => self.tell(Update::GroupMade { chat: v["chat"].as_str().unwrap_or_default().to_owned() }),
+            Asked::Channel => self.tell(Update::ChannelJoined { chat: v["chat"].as_str().unwrap_or_default().to_owned() }),
             Asked::Ping | Asked::Action(_) | Asked::Flag { .. } | Asked::Quiet => {}
         }
     }
@@ -611,6 +615,7 @@ impl Engine {
                 self.command(Command::Account);
             }
             Asked::Group => self.failed(Asked::Action("create the group"), e),
+            Asked::Channel => self.failed(Asked::Action("join the channel"), e),
             // The bridge's log has the reason, which would mean little here.
             Asked::Action(what) => self.tell(Update::Problem(format!("Could not {what}. {}", if temporary(e) { "Check your connection and try again." } else { "Try again in a moment." }))),
             Asked::Flag { chat, was } => {
@@ -831,6 +836,7 @@ impl Engine {
             }
             Command::OwnPhoto { path } => self.ask("setPhoto", json!({ "path": path }), Asked::Change("change your photo"), minute),
             Command::Group { name, people } => self.ask("createGroup", json!({ "name": name, "people": people }), Asked::Group, minute),
+            Command::JoinChannel { link } => self.ask("joinChannel", json!({ "link": link }), Asked::Channel, minute),
             Command::Pair { phone } => self.ask("pair", json!({ "phone": phone }), Asked::Pair, minute),
             Command::Connect => self.ask("connect", json!({}), Asked::Action("connect"), minute),
             Command::Logout => {

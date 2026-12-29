@@ -490,7 +490,7 @@ fn shots() {
         b.png(&format!("{look}-5-forward"));
         b.app.link = Link::Open; b.app.notice = Notice::None;
         drop(b.app.update(Message::Unreply));
-        for (n, menu) in [("8-thread", Menu::Thread), ("9-info", Menu::Info), ("10-vanish", Menu::Disappearing), ("11-delete", Menu::Sure(Sure::Clear))] {
+        for (n, menu) in [("8-thread", Menu::Thread), ("9-info", Menu::Info), ("10-vanish", Menu::Disappearing), ("11-delete", Menu::Sure { chat: "1@s.whatsapp.net".into(), what: Sure::Clear })] {
             drop(b.app.update(Message::Menu(Some(menu))));
             if n == "8-thread" { drop(b.app.update(Message::MoreReactions)); }
             b.frame(&[mv(5.0, 300.0)]);

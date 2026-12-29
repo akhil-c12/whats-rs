@@ -219,7 +219,13 @@ export class WhatsApp {
 
   #chatOf(key: WAMessageKey): string | undefined {
     const jid = key.remoteJid;
-    if (!jid || isJidBroadcast(jid) || isJidNewsletter(jid)) return undefined;
+    if (!jid) return undefined;
+    if (jid === 'status@broadcast') {
+      this.#learn(key.participant, key.participantAlt);
+      return 'status@broadcast';
+    }
+    if (isJidBroadcast(jid)) return undefined;
+    if (isJidNewsletter(jid)) return jid;
     if (!isJidGroup(jid)) this.#learn(jid, key.remoteJidAlt);
     this.#learn(key.participant, key.participantAlt);
     return this.id(jid);
@@ -240,7 +246,7 @@ export class WhatsApp {
       const dto = chat && message(m, chat, this.id, this.#sock?.user?.id);
       const pin = normalizeMessageContent(m.message)?.pinInChatMessage;
       if (chat && pin?.key?.id) this.#store.push({ event: 'mark', chat, id: pin.key.id, pinned: pin.type === proto.Message.PinInChatMessage.Type.PIN_FOR_ALL });
-      const business = chat && !m.key.fromMe && !isJidGroup(chat) ? cleanName(m.verifiedBizName) : undefined;
+      const business = chat && chat !== 'status@broadcast' && !isJidNewsletter(chat) && !m.key.fromMe && !isJidGroup(chat) ? cleanName(m.verifiedBizName) : undefined;
       if (chat && business && this.#business.get(chat) !== business) {
         this.#business.set(chat, business);
         this.#store.push({ event: 'chats', chats: [{ id: chat, name: business }] });
@@ -283,8 +289,8 @@ export class WhatsApp {
   #chats(chats: Partial<WAChat>[], full: boolean) {
     const out: Chat[] = [];
     for (const c of chats) {
-      if (!c.id || isJidBroadcast(c.id) || isJidNewsletter(c.id)) continue;
-      if (!isJidGroup(c.id)) {
+      if (!c.id || isJidBroadcast(c.id)) continue;
+      if (!isJidGroup(c.id) && !isJidNewsletter(c.id)) {
         const isLid = isLidUser(c.id);
         this.#learn(isLid ? c.id : c.lidJid ?? c.id, c.pnJid ?? (isLid ? undefined : c.id));
       }
@@ -333,7 +339,11 @@ export class WhatsApp {
     const chats = groups.flatMap((g): Chat[] => {
       const name = g.id ? cleanName(g.subject) : undefined;
       const changed = !!g.id && 'ephemeralDuration' in g && this.#store.setExpiry(g.id, g.ephemeralDuration ?? 0);
-      return name || changed ? [{ id: g.id!, ...(name ? { name } : {}), ...(changed ? { disappearing: g.ephemeralDuration ?? 0 } : {}) }] : [];
+      const community = g.isCommunity ? true : undefined;
+      const parent = g.linkedParent || undefined;
+      return name || changed || community || parent
+        ? [{ id: g.id!, ...(name ? { name } : {}), ...(changed ? { disappearing: g.ephemeralDuration ?? 0 } : {}), ...(community ? { community } : {}), ...(parent ? { parent } : {}) }]
+        : [];
     });
     if (chats.length) this.#store.push({ event: 'chats', chats });
   }
@@ -1192,6 +1202,25 @@ export class WhatsApp {
     const g = await this.#live().groupCreate(name, people);
     this.#commit(() => { this.#groups.set(g.id, g); this.#groupNames([g]); this.#members(g); });
     return { chat: g.id };
+  }
+
+  async joinChannel({ link }: P<'joinChannel'>): R<'joinChannel'> {
+    const s = this.#live();
+    const raw = link.trim();
+    const code = raw.match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/)?.[1] ?? raw;
+    if (!code) throw new Error('Enter a WhatsApp channel link or invite code.');
+    const meta = await s.newsletterMetadata('invite', code);
+    if (!meta?.id) throw new Error('Channel not found.');
+    await s.newsletterFollow(meta.id);
+    const msgs = await s.newsletterFetchMessages(meta.id, 20, undefined as never, undefined as never).catch(() => []);
+    this.#commit(() => {
+      this.#store.push({ event: 'chats', chats: [{ id: meta.id, ...(cleanName(meta.name) ? { name: cleanName(meta.name) } : {}), ts: Math.floor(Date.now() / 1000) }] });
+      if (msgs?.length) {
+        const dto = this.#take(msgs);
+        if (dto.length) this.#store.push({ event: 'messages', messages: dto, origin: 'history' });
+      }
+    });
+    return { chat: meta.id };
   }
 
   async download({ chat, id, dir }: P<'download'>): R<'download'> {

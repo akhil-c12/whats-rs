@@ -58,6 +58,8 @@ export interface Chat {
   /** Seconds until messages vanish, 0 for never. */
   disappearing?: number;
   blocked?: boolean;
+  community?: boolean;
+  parent?: string;
 }
 
 export interface Receipt { chat: string; id: string; person: string; delivered?: number; read?: number; played?: number }
@@ -196,6 +198,7 @@ export interface Methods {
   /** `path` is a square JPEG, or null to remove the photo. */
   setPhoto: { params: { path: string | null }; result: null };
   createGroup: { params: { name: string; people: string[] }; result: { chat: string } };
+  joinChannel: { params: { link: string }; result: { chat: string } };
   logout: { params: Record<string, never>; result: null };
   shutdown: { params: Record<string, never>; result: null };
 }

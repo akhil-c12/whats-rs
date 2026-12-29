@@ -96,6 +96,8 @@ pub struct Chat {
     pub archived: Option<bool>,
     pub disappearing: Option<i64>,
     pub blocked: Option<bool>,
+    pub community: Option<bool>,
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

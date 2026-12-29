@@ -20,7 +20,7 @@ pub enum Page { Home, Profile, Account, Privacy, Choose(&'static str), Timer, Bl
 pub enum Field { Settings, Name, About, Handle, Group, People, Password, Again }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bulk { Read, Pin, Mute, Archive }
+pub enum Bulk { Read, Pin, Mute, Archive, Delete }
 
 #[derive(Debug, Clone)]
 pub enum Do {
@@ -76,6 +76,10 @@ pub struct Side {
     members: Vec<String>,
     people: Vec<(String, String)>,
     pub starred: Vec<Hit>,
+    pub calls: Vec<crate::store::CallRecord>,
+    pub statuses: Vec<crate::store::StatusItem>,
+    pub channels: Vec<crate::store::ChannelRow>,
+    pub channel_link: String,
     blocked: Vec<(String, String)>,
     portrait: Option<image::Handle>,
     pub hits: Hits,
@@ -163,6 +167,11 @@ impl App {
             }
             Screen::You(Page::Blocked) => self.side.blocked = self.store.blocked().unwrap_or_default(),
             Screen::Starred => self.side.starred = self.store.starred().unwrap_or_default(),
+            Screen::Calls => self.side.calls = self.store.recent_calls().unwrap_or_default(),
+            Screen::Updates => {
+                self.side.statuses = self.store.statuses().unwrap_or_default();
+                self.side.channels = self.store.channels().unwrap_or_default();
+            }
             Screen::NewGroup => {
                 self.side.members.clear();
                 self.side.creating = false;
@@ -186,6 +195,12 @@ impl App {
         let mut out = vec![];
         match self.screen {
             Screen::NewGroup => out.extend(self.side.people.iter().take(14).map(|p| p.0.clone())),
+            Screen::Calls => out.extend(self.side.calls.iter().filter_map(|c| c.chat.clone()).take(14)),
+            Screen::Updates => {
+                out.extend(self.side.statuses.iter().map(|s| s.sender.clone()).take(10));
+                out.extend(self.side.channels.iter().map(|c| c.id.clone()).take(10));
+            }
+            Screen::Communities => out.extend(self.chats.iter().filter(|c| c.community || c.parent.is_some()).map(|c| c.id.clone()).take(14)),
             Screen::You(Page::Blocked) => out.extend(self.side.blocked.iter().take(14).map(|p| p.0.clone())),
             Screen::Chats if !self.search.trim().is_empty() => {
                 out.extend(self.side.hits.people.iter().chain(&self.side.hits.groups).take(14).map(|p| p.0.clone()));
@@ -347,12 +362,18 @@ impl App {
             },
             Do::Bulk(what) => {
                 let ids = self.side.picked.take().unwrap_or_default();
+                if ids.is_empty() { return Task::none(); }
+                if what == Bulk::Delete {
+                    self.menu = Some(Menu::BulkDelete(ids));
+                    return Task::none();
+                }
                 let all = |f: &dyn Fn(&crate::store::ChatRow) -> bool| ids.iter().filter_map(|id| self.chat(id)).all(f);
                 let flag = match what {
                     Bulk::Read => None,
                     Bulk::Pin => Some(Flag::Pinned(!all(&|c| c.pinned))),
                     Bulk::Archive => Some(Flag::Archived(!all(&|c| c.archived))),
                     Bulk::Mute => Some(Flag::MutedUntil(if all(&|c| c.muted) { 0 } else { i64::MAX })),
+                    Bulk::Delete => unreachable!(),
                 };
                 for chat in ids {
                     self.tell(match flag { Some(flag) => Command::Flag { chat, flag }, None => Command::Read { chat } });
@@ -457,7 +478,7 @@ const AMEND: &str = "amend";
 
 fn parent(s: Screen) -> Screen {
     match s {
-        Screen::You(Page::Home) | Screen::Chats | Screen::Starred | Screen::NewGroup => Screen::Chats,
+        Screen::You(Page::Home) | Screen::Chats | Screen::Updates | Screen::Communities | Screen::Calls | Screen::Starred | Screen::NewGroup => Screen::Chats,
         Screen::You(Page::Choose(_) | Page::Timer | Page::Blocked | Page::Lock) => Screen::You(Page::Privacy),
         Screen::You(_) => Screen::You(Page::Home),
     }
@@ -541,6 +562,9 @@ pub fn side(a: &App) -> Element<'_> {
 fn panel(a: &App, screen: Screen) -> Element<'_> {
     let inside = match screen {
         Screen::Chats => view::list(a),
+        Screen::Updates => updates_panel(a),
+        Screen::Communities => communities_panel(a),
+        Screen::Calls => calls_panel(a),
         Screen::Starred => starred(a),
         Screen::NewGroup => new_group(a),
         Screen::You(page) => you(a, page),
@@ -777,6 +801,127 @@ fn starred(a: &App) -> Element<'_> {
     sheet(a, "Starred messages".into(), c)
 }
 
+fn when(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0).map_or_else(String::new, |t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
+}
+
+fn calls_panel(a: &App) -> Element<'_> {
+    let p = a.p;
+    let mut c = column![
+        choice(p, "Create call link", "Share a link for a voice or video call", M::Menu(Some(Menu::CallLink))),
+        choice(p, "Join a call link", "Paste a WhatsApp call link to join", M::Menu(Some(Menu::JoinCall))),
+        boxed(iced::widget::Space::new().height(1), p.line, 0.0).width(Fill),
+        label(p, "Recent"),
+    ].spacing(4).width(Fill);
+    if a.side.calls.is_empty() {
+        c = c.push(note(p, "No recent calls yet. Start a voice or video call from any chat, or create a call link above."));
+    }
+    for r in &a.side.calls {
+        let dir = match (r.direction.as_str(), r.reason.as_deref()) {
+            ("incoming", Some("missed" | "no_answer")) => "Missed",
+            ("incoming", _) => "Incoming",
+            _ => "Outgoing",
+        };
+        let kind = if r.video { "Video" } else { "Voice" };
+        let sub = format!("{dir} {kind} · {}", when(r.ts));
+        let face_id = r.chat.as_deref().unwrap_or("");
+        let mut line = row![
+            avatar(p, face_id, &r.name, 40.0, a.avatar(face_id)),
+            column![heading(&r.name, p.ink), meta(sub, if dir == "Missed" { p.danger } else { p.ink_muted })].spacing(2).width(Fill),
+        ].spacing(12).align_y(Center);
+        if let Some(chat) = &r.chat {
+            line = line
+                .push(tool(p, &icon::phone, M::StartCall { chat: chat.clone(), video: false }))
+                .push(tool(p, &icon::video, M::StartCall { chat: chat.clone(), video: true }));
+        }
+        let item = container(line).padding([8, 10]);
+        if let Some(chat) = &r.chat {
+            c = c.push(button(item).width(Fill).padding(0).on_press(M::Open(chat.clone())).style(flat(None, p.surface_raised, p.ink, 12.0)));
+        } else {
+            c = c.push(item);
+        }
+    }
+    sheet(a, "Calls".into(), c)
+}
+
+fn updates_panel(a: &App) -> Element<'_> {
+    let p = a.p;
+    let mut c = column![label(p, "Status updates")].spacing(4).width(Fill);
+    if a.side.statuses.is_empty() {
+        c = c.push(note(p, "No status updates received yet. Status posts from contacts appear here as they arrive."));
+    }
+    for (idx, s) in a.side.statuses.iter().enumerate() {
+        let preview_text = if !s.text.trim().is_empty() {
+            s.text.clone()
+        } else {
+            format!("[{}]", s.kind)
+        };
+        let row_ui = row![
+            avatar(p, &s.sender, &s.sender_name, 40.0, a.avatar(&s.sender)),
+            column![
+                row![heading(&s.sender_name, p.ink).width(Fill), meta(when(s.ts), p.ink_muted)].align_y(Center),
+                preview(preview_text, p.ink_muted),
+            ].spacing(2).width(Fill),
+        ].spacing(12).align_y(Center);
+        c = c.push(button(row_ui).width(Fill).padding([8, 10]).on_press(M::OpenStatus(idx)).style(flat(None, p.surface_raised, p.ink, 12.0)));
+    }
+    c = c.push(boxed(iced::widget::Space::new().height(1), p.line, 0.0).width(Fill));
+    c = c.push(label(p, "Channels"));
+    let join_bar = row![
+        text_input("Channel link or invite code", &a.side.channel_link)
+            .on_input(M::ChannelInput)
+            .on_submit(M::JoinChannel)
+            .size(14.0)
+            .padding([8, 12])
+            .width(Fill),
+        primary(p, "Follow", (!a.side.channel_link.trim().is_empty()).then_some(M::JoinChannel)),
+    ].spacing(8).align_y(Center);
+    c = c.push(container(join_bar).padding([6, 8]));
+    if a.side.channels.is_empty() {
+        c = c.push(note(p, "No channels followed yet. Paste a whatsapp.com/channel/ link above to follow and read one."));
+    }
+    for ch in &a.side.channels {
+        let row_ui = row![
+            avatar(p, &ch.id, &ch.name, 40.0, a.avatar(&ch.id)),
+            column![
+                row![heading(&ch.name, p.ink).width(Fill), meta(if ch.ts > 0 { when(ch.ts) } else { String::new() }, p.ink_muted)].align_y(Center),
+                preview(if ch.last.is_empty() { "Channel".to_owned() } else { ch.last.clone() }, p.ink_muted),
+            ].spacing(2).width(Fill),
+        ].spacing(12).align_y(Center);
+        c = c.push(button(row_ui).width(Fill).padding([8, 10]).on_press(M::Open(ch.id.clone())).style(flat(None, p.surface_raised, p.ink, 12.0)));
+    }
+    sheet(a, "Updates".into(), c)
+}
+
+fn communities_panel(a: &App) -> Element<'_> {
+    let p = a.p;
+    let parents: Vec<_> = a.chats.iter().filter(|c| c.community).collect();
+    let mut c = column![].spacing(4).width(Fill);
+    if parents.is_empty() {
+        c = c.push(note(p, "No communities synced yet. Communities you belong to will appear here with their linked groups."));
+    }
+    for comm in parents {
+        c = c.push(label(p, &comm.name));
+        let children: Vec<_> = a.chats.iter().filter(|g| g.parent.as_deref() == Some(&comm.id)).collect();
+        if children.is_empty() {
+            c = c.push(button(row![
+                avatar(p, &comm.id, &comm.name, 36.0, a.avatar(&comm.id)),
+                heading(&comm.name, p.ink).width(Fill),
+            ].spacing(12).align_y(Center)).width(Fill).padding([8, 10]).on_press(M::Open(comm.id.clone())).style(flat(None, p.surface_raised, p.ink, 12.0)));
+        } else {
+            for g in children {
+                let sub = g.last.as_ref().map_or_else(String::new, |l| l.text.clone());
+                c = c.push(button(row![
+                    avatar(p, &g.id, &g.name, 36.0, a.avatar(&g.id)),
+                    column![heading(&g.name, p.ink), preview(sub, p.ink_muted)].spacing(2).width(Fill),
+                ].spacing(12).align_y(Center)).width(Fill).padding([8, 10]).on_press(M::Open(g.id.clone())).style(flat(None, p.surface_raised, p.ink, 12.0)));
+            }
+        }
+        c = c.push(boxed(iced::widget::Space::new().height(1), p.line, 0.0).width(Fill));
+    }
+    sheet(a, "Communities".into(), c)
+}
+
 fn new_group(a: &App) -> Element<'_> {
     let p = a.p;
     let s = &a.side;
@@ -910,6 +1055,7 @@ pub fn picking<'a>(a: &'a App, picked: &[String]) -> Element<'a> {
         act(&icon::pin, Bulk::Pin),
         act(&icon::belloff, Bulk::Mute),
         act(&icon::archive, Bulk::Archive),
+        act(&icon::trash, Bulk::Delete),
     ]
     .spacing(2)
     .align_y(Center)

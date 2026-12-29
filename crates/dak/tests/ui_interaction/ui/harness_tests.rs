@@ -1411,3 +1411,50 @@ fn mentions_use_names_and_pinned_messages_have_a_bar_notice_and_cycle() {
     assert!(!h.has_text("Aarav Short: short message 2", Scope::Window), "the pinned bar is gone");
     assert!(h.has_text("Aarav Short unpinned a message.", Scope::Thread), "{}", h.diagnostics());
 }
+
+#[test]
+fn chat_list_context_menu_deletes_without_opening_and_bulk_delete_confirms() {
+    let mut h = Harness::new();
+
+    // Right-click a closed chat row: Delete chat, Clear chat, and Block are offered.
+    h.right_click_text("Meera Long", Scope::List);
+    for label in ["Delete chat", "Clear chat", "Block", "Mute always"] {
+        assert!(h.has_text(label, Scope::Window), "chat menu should show {label:?}");
+    }
+    h.click_text("Delete chat", Scope::Window);
+    assert!(
+        matches!(&h.app().menu, Some(Menu::Sure { chat, what: Sure::Delete }) if chat == LONG_ID),
+        "Delete chat should open targeted Sure::Delete dialog: {:?}",
+        h.app().menu
+    );
+    h.click_text("Delete chat", Scope::Window);
+    assert!(h.app().menu.is_none());
+    let commands = h.take_commands();
+    assert!(
+        commands.iter().any(|c| matches!(c, Command::DeleteChat { chat } if chat == LONG_ID)),
+        "confirming Delete chat should send Command::DeleteChat for {LONG_ID}: {commands:?}"
+    );
+
+    // Bulk delete selected chats asks for confirmation first.
+    h.system(Message::Panel(Do::Select(true)));
+    h.system(Message::Panel(Do::Tick(SHORT_ID.into())));
+    h.system(Message::Panel(Do::Tick(LONG_ID.into())));
+    h.system(Message::Panel(Do::Bulk(crate::ui::panels::Bulk::Delete)));
+    assert!(
+        matches!(&h.app().menu, Some(Menu::BulkDelete(ids)) if ids.len() == 2),
+        "Bulk::Delete should open Menu::BulkDelete: {:?}",
+        h.app().menu
+    );
+    assert!(h.has_text("Delete 2 chats?", Scope::Window));
+    h.click_text("Delete", Scope::Window);
+    assert!(h.app().menu.is_none());
+    let commands = h.take_commands();
+    let deleted: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::DeleteChat { chat } => Some(chat.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deleted, vec![SHORT_ID, LONG_ID]);
+}

@@ -75,10 +75,17 @@ test('housekeeping messages are not shown, unknown ones are', () => {
   assert.equal(out()[0].messages[0].kind, 'unsupported');
 });
 
-test('status posts and channels stay out of the chat list', () => {
+test('status posts and channels emit under their own jids while other broadcasts stay out', () => {
   receive(msg('D1', { conversation: 'x' }, { key: { remoteJid: 'status@broadcast', id: 'D1', participant: PN } }));
   receive(msg('D2', { conversation: 'x' }, { key: { remoteJid: '1@newsletter', id: 'D2' } }));
-  assert.equal(out().length, 0);
+  receive(msg('D3', { conversation: 'x' }, { key: { remoteJid: '123@broadcast', id: 'D3' } }));
+  const events = out();
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event, 'messages');
+  assert.equal(events[0].messages[0].chat, 'status@broadcast');
+  assert.equal(events[0].messages[0].sender, PN);
+  assert.equal(events[1].event, 'messages');
+  assert.equal(events[1].messages[0].chat, '1@newsletter');
 });
 
 test('edits, deletes, ticks and reactions', () => {

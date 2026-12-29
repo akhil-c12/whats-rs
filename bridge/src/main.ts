@@ -97,6 +97,7 @@ const call = async (method: Method, params: never): Promise<unknown> => {
     case 'setProfile': return wa.setProfile(params);
     case 'setPhoto': return wa.setPhoto(params);
     case 'createGroup': return wa.createGroup(params);
+    case 'joinChannel': return wa.joinChannel(params);
     case 'logout': return wa.logout();
     case 'shutdown': setImmediate(() => void shutdown()); return null;
     default: throw new Error(`unknown method ${String(method satisfies never)}`);

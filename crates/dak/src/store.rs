@@ -11,7 +11,8 @@ const SCHEMA: &str = "
 CREATE TABLE chats (
   id TEXT PRIMARY KEY, name TEXT, ts INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
-  draft TEXT NOT NULL DEFAULT '', disappearing INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0
+  draft TEXT NOT NULL DEFAULT '', disappearing INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0,
+  community INTEGER NOT NULL DEFAULT 0, parent TEXT
 ) WITHOUT ROWID;
 CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT, notify TEXT) WITHOUT ROWID;
 CREATE TABLE messages (
@@ -42,6 +43,10 @@ CREATE TABLE IF NOT EXISTS seen_by (
   chat TEXT NOT NULL, id TEXT NOT NULL, person TEXT NOT NULL, delivered INTEGER, read INTEGER, played INTEGER,
   PRIMARY KEY (chat, id, person)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS calls (
+  id TEXT PRIMARY KEY, chat TEXT, direction TEXT NOT NULL, is_group INTEGER NOT NULL,
+  video INTEGER NOT NULL, ts INTEGER NOT NULL, reason TEXT
+) WITHOUT ROWID;
 ";
 
 /// Tables with rows for single messages.
@@ -66,6 +71,39 @@ pub struct ChatRow {
     /// Seconds until new messages vanish, 0 for never.
     pub disappearing: i64,
     pub blocked: bool,
+    pub community: bool,
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallRecord {
+    pub id: String,
+    pub chat: Option<String>,
+    pub name: String,
+    pub direction: String,
+    pub group: bool,
+    pub video: bool,
+    pub ts: i64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelRow {
+    pub id: String,
+    pub name: String,
+    pub ts: i64,
+    pub last: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusItem {
+    pub id: String,
+    pub sender: String,
+    pub sender_name: String,
+    pub ts: i64,
+    pub kind: String,
+    pub text: String,
+    pub path: Option<String>,
 }
 
 impl ChatRow {
@@ -345,7 +383,7 @@ impl Store {
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(EXTRAS)?;
-            tx.execute_batch("PRAGMA user_version = 7")?;
+            tx.execute_batch("PRAGMA user_version = 8")?;
         }
         if version == 1 {
             // Also drops masked numbers (+91∙∙∙∙∙∙∙∙18) that were saved as names;
@@ -386,6 +424,14 @@ impl Store {
         if (1..=6).contains(&version) {
             tx.execute_batch(EXTRAS)?;
             tx.execute_batch("ALTER TABLE messages ADD COLUMN waveform BLOB; ALTER TABLE messages ADD COLUMN people INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 7;")?;
+        }
+        if (1..=7).contains(&version) {
+            tx.execute_batch(EXTRAS)?;
+            let has_community: bool = tx.query_row("SELECT exists(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'community')", [], |r| r.get(0))?;
+            if !has_community {
+                tx.execute_batch("ALTER TABLE chats ADD COLUMN community INTEGER NOT NULL DEFAULT 0; ALTER TABLE chats ADD COLUMN parent TEXT;")?;
+            }
+            tx.execute_batch("PRAGMA user_version = 8;")?;
         }
         tx.commit()?;
         Ok(store)
@@ -447,12 +493,13 @@ impl Store {
         let mut q = self.db.prepare_cached(
             "SELECT c.id, k.name, c.name, k.notify, c.ts, c.unread, c.pinned, c.muted_until > ?1, c.archived, c.draft,
                     m.from_me, m.kind, substr(m.text, 1, 160), m.status,
-                    s.name, s.notify, m.sender, (SELECT value FROM meta WHERE key = 'me'), sc.name, (SELECT value FROM meta WHERE key = 'me_username'), c.disappearing, c.blocked
+                    s.name, s.notify, m.sender, (SELECT value FROM meta WHERE key = 'me'), sc.name, (SELECT value FROM meta WHERE key = 'me_username'),
+                    c.disappearing, c.blocked, c.community, c.parent
              FROM chats c LEFT JOIN contacts k ON k.id = c.id
              LEFT JOIN messages m ON m.n = (SELECT n FROM messages WHERE chat = c.id ORDER BY ts DESC, n DESC LIMIT 1)
              LEFT JOIN contacts s ON s.id = m.sender
              LEFT JOIN chats sc ON sc.id = m.sender
-             WHERE c.ts > 0 OR m.n IS NOT NULL OR c.pinned
+             WHERE c.id <> 'status@broadcast' AND c.id NOT LIKE '%@newsletter' AND (c.ts > 0 OR m.n IS NOT NULL OR c.pinned OR c.community)
              ORDER BY c.pinned DESC, max(c.ts, coalesce(m.ts, 0)) DESC, c.id",
         )?;
         q.query_map([now], |r| {
@@ -484,7 +531,7 @@ impl Store {
                 }
                 None => None,
             };
-            Ok(ChatRow { id, name, ts: r.get(4)?, unread: r.get(5)?, pinned: r.get(6)?, muted: r.get(7)?, archived: r.get(8)?, draft: r.get(9)?, last, disappearing: r.get(20)?, blocked: r.get(21)? })
+            Ok(ChatRow { id, name, ts: r.get(4)?, unread: r.get(5)?, pinned: r.get(6)?, muted: r.get(7)?, archived: r.get(8)?, draft: r.get(9)?, last, disappearing: r.get(20)?, blocked: r.get(21)?, community: r.get(22)?, parent: r.get(23)? })
         })?
         .collect()
     }
@@ -640,6 +687,80 @@ impl Store {
             )?
             .query_map([like(text)], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
+    }
+
+    /// Records or updates a call in local history.
+    pub fn record_call(&self, id: &str, chat: Option<&str>, direction: &str, group: bool, video: bool, ts: i64, reason: Option<&str>) -> Result<()> {
+        self.db.prepare_cached(
+            "INSERT INTO calls (id, chat, direction, is_group, video, ts, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET chat = coalesce(excluded.chat, chat), video = max(video, excluded.video), reason = coalesce(excluded.reason, reason)",
+        )?.execute(params![id, chat, direction, group, video, ts, reason])?;
+        Ok(())
+    }
+
+    pub fn recent_calls(&self) -> Result<Vec<CallRecord>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT c.id, c.chat, k.name, ch.name, k.notify, c.direction, c.is_group, c.video, c.ts, c.reason,
+                    (SELECT value FROM meta WHERE key = 'me'), (SELECT value FROM meta WHERE key = 'me_username')
+             FROM calls c
+             LEFT JOIN contacts k ON k.id = c.chat
+             LEFT JOIN chats ch ON ch.id = c.chat
+             ORDER BY c.ts DESC LIMIT 100",
+        )?;
+        q.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let chat: Option<String> = r.get(1)?;
+            let name = match chat.as_deref() {
+                Some(cid) => {
+                    let contact: Option<String> = r.get(2)?;
+                    let cname: Option<String> = r.get(3)?;
+                    let notify: Option<String> = r.get(4)?;
+                    let me: Option<String> = r.get(10)?;
+                    let handle: Option<String> = r.get(11)?;
+                    title(cid, contact.as_deref(), cname.as_deref(), notify.as_deref(), me.as_deref(), handle.as_deref())
+                }
+                None => "Unknown".to_owned(),
+            };
+            Ok(CallRecord { id, chat, name, direction: r.get(5)?, group: r.get(6)?, video: r.get(7)?, ts: r.get(8)?, reason: r.get(9)? })
+        })?.collect()
+    }
+
+    /// Recent status updates (`status@broadcast`), newest first.
+    pub fn statuses(&self) -> Result<Vec<StatusItem>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT m.id, coalesce(m.sender, ''), k.name, k.notify, sc.name, m.ts, m.kind, m.text, m.path,
+                    (SELECT value FROM meta WHERE key = 'me')
+             FROM messages m
+             LEFT JOIN contacts k ON k.id = m.sender
+             LEFT JOIN chats sc ON sc.id = m.sender
+             WHERE m.chat = 'status@broadcast' AND m.kind <> 'deleted'
+             ORDER BY m.ts DESC, m.n DESC LIMIT 200",
+        )?;
+        q.query_map([], |r| {
+            let sender: String = r.get(1)?;
+            let saved: Option<String> = r.get(2)?;
+            let notify: Option<String> = r.get(3)?;
+            let available: Option<String> = r.get(4)?;
+            let me: Option<String> = r.get(9)?;
+            let sender_name = if me.as_deref() == Some(sender.as_str()) {
+                "My status".to_owned()
+            } else {
+                person(&sender, saved.as_deref(), available.as_deref(), notify.as_deref(), me.as_deref())
+            };
+            Ok(StatusItem { id: r.get(0)?, sender, sender_name, ts: r.get(5)?, kind: r.get(6)?, text: r.get(7)?, path: r.get(8)? })
+        })?.collect()
+    }
+
+    /// Followed WhatsApp channels (`@newsletter`), newest first.
+    pub fn channels(&self) -> Result<Vec<ChannelRow>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT c.id, coalesce(nullif(trim(c.name), ''), c.id), max(c.ts, coalesce(m.ts, 0)), coalesce(substr(m.text, 1, 160), '')
+             FROM chats c
+             LEFT JOIN messages m ON m.n = (SELECT n FROM messages WHERE chat = c.id ORDER BY ts DESC, n DESC LIMIT 1)
+             WHERE c.id LIKE '%@newsletter'
+             ORDER BY max(c.ts, coalesce(m.ts, 0)) DESC, c.id",
+        )?;
+        q.query_map([], |r| Ok(ChannelRow { id: r.get(0)?, name: r.get(1)?, ts: r.get(2)?, last: r.get(3)? }))?.collect()
     }
 
     /// Everyone we blocked, as (id, name).
@@ -865,7 +986,7 @@ impl Store {
 
     /// After unlinking: the account's data goes, preferences stay.
     pub fn wipe(&self) -> Result<()> {
-        self.db.execute_batch("BEGIN; DELETE FROM chats; DELETE FROM contacts; DELETE FROM messages; DELETE FROM message_mentions; DELETE FROM seen_by; DELETE FROM reactions; DELETE FROM receipts; DELETE FROM thumbs; DELETE FROM members; DELETE FROM meta WHERE key IN ('me', 'me_name', 'me_username', 'emoji_recent', 'lock'); COMMIT; VACUUM;")
+        self.db.execute_batch("BEGIN; DELETE FROM chats; DELETE FROM contacts; DELETE FROM messages; DELETE FROM message_mentions; DELETE FROM seen_by; DELETE FROM reactions; DELETE FROM receipts; DELETE FROM thumbs; DELETE FROM members; DELETE FROM calls; DELETE FROM meta WHERE key IN ('me', 'me_name', 'me_username', 'emoji_recent', 'lock'); COMMIT; VACUUM;")
     }
 }
 
@@ -998,14 +1119,15 @@ fn effects(tx: &Transaction, event: &Event, now: i64, out: &mut Changes) -> Resu
     match event {
         Event::Chats { chats } => {
             let mut q = tx.prepare_cached(
-                "INSERT INTO chats (id, name, ts, unread, pinned, muted_until, archived, disappearing, blocked)
-                 VALUES (?1, nullif(trim(?2), ''), coalesce(?3, 0), coalesce(?4, 0), coalesce(?5, 0), coalesce(?6, 0), coalesce(?7, 0), coalesce(?8, 0), coalesce(?9, 0))
+                "INSERT INTO chats (id, name, ts, unread, pinned, muted_until, archived, disappearing, blocked, community, parent)
+                 VALUES (?1, nullif(trim(?2), ''), coalesce(?3, 0), coalesce(?4, 0), coalesce(?5, 0), coalesce(?6, 0), coalesce(?7, 0), coalesce(?8, 0), coalesce(?9, 0), coalesce(?10, 0), ?11)
                  ON CONFLICT DO UPDATE SET name = coalesce(nullif(trim(?2), ''), name), ts = max(ts, coalesce(?3, 0)), unread = CASE WHEN ?4 = -1 AND unread > 0 THEN unread ELSE coalesce(?4, unread) END,
                    pinned = coalesce(?5, pinned), muted_until = coalesce(?6, muted_until), archived = coalesce(?7, archived),
-                   disappearing = coalesce(?8, disappearing), blocked = coalesce(?9, blocked)",
+                   disappearing = coalesce(?8, disappearing), blocked = coalesce(?9, blocked),
+                   community = max(community, coalesce(?10, 0)), parent = coalesce(?11, parent)",
             )?;
             for c in chats {
-                q.execute(params![c.id, c.name, c.ts, c.unread, c.pinned, c.muted_until, c.archived, c.disappearing, c.blocked])?;
+                q.execute(params![c.id, c.name, c.ts, c.unread, c.pinned, c.muted_until, c.archived, c.disappearing, c.blocked, c.community, c.parent])?;
             }
             out.chats = true;
         }

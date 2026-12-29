@@ -406,7 +406,7 @@ fn seed_store(store: &mut Store) {
         BridgeEvent::Chats {
             chats: vec![
                 Chat {
-                    blocked: None, disappearing: None,
+                    blocked: None, disappearing: None, community: None, parent: None,
                     id: SHORT_ID.into(),
                     name: None,
                     ts: Some(base + 400),
@@ -416,7 +416,7 @@ fn seed_store(store: &mut Store) {
                     archived: None,
                 },
                 Chat {
-                    blocked: None, disappearing: None,
+                    blocked: None, disappearing: None, community: None, parent: None,
                     id: LONG_ID.into(),
                     name: None,
                     ts: Some(base + 500),
@@ -426,7 +426,7 @@ fn seed_store(store: &mut Store) {
                     archived: None,
                 },
                 Chat {
-                    blocked: None, disappearing: None,
+                    blocked: None, disappearing: None, community: None, parent: None,
                     id: UNREAD_ID.into(),
                     name: None,
                     ts: Some(base + 450),

@@ -238,7 +238,10 @@ fn content(a: &App) -> Element<'_> {
         boxed(panels::locked(a), p.surface, 0.).width(Fill).height(Fill).into()
     } else {
         let chats = round(&icon::chat, M::Go(Screen::Chats), matches!(a.screen, Screen::Chats).then_some(p.surface_raised), p.surface_raised, p.ink);
-        let rail = boxed(column![chats, iced::widget::Space::new().height(Fill), panels::rail_face(a)].padding(10), p.surface_rail, 0.);
+        let updates = round(&icon::clock, M::Go(Screen::Updates), matches!(a.screen, Screen::Updates).then_some(p.surface_raised), p.surface_raised, p.ink);
+        let communities = round(&icon::group, M::Go(Screen::Communities), matches!(a.screen, Screen::Communities).then_some(p.surface_raised), p.surface_raised, p.ink);
+        let calls = round(&icon::phone, M::Go(Screen::Calls), matches!(a.screen, Screen::Calls).then_some(p.surface_raised), p.surface_raised, p.ink);
+        let rail = boxed(column![chats, updates, communities, calls, iced::widget::Space::new().height(Fill), panels::rail_face(a)].spacing(6).padding(10), p.surface_rail, 0.);
         let content: Element = if a.size.0 >= 800. {
             stack![row![panels::side(a), beside(a)], frame::Divider { at: a.list_width(), color: p.accent, line: p.line }].into()
         } else if a.thread.is_some() && a.screen == Screen::Chats {
@@ -310,12 +313,46 @@ fn content(a: &App) -> Element<'_> {
         }
         Menu::Photo(id) => stack![base, dismiss, bubble::viewer(panels::photo_head(a, id), a.viewer.clone(), a.viewer_from, p.surface, leaving)].into(),
         Menu::JoinCall => stack![base, dismiss, container(show.on(join_popup(a), MIDDLE)).center(Fill)].into(),
+        Menu::Profile(id) => stack![base, dismiss, container(show.on(profile_dialog(a, id).panel(p), MIDDLE)).center(Fill)].into(),
+        Menu::Status(idx) => stack![base, dismiss, container(show.on(status_dialog(a, *idx).panel(p), MIDDLE)).center(Fill)].into(),
+        Menu::Sure { chat, what } => {
+            let name = a.chat(chat).map_or_else(|| crate::store::number(chat), |c| c.name.clone());
+            let (ask, tell, i, yes): (_, _, &'static Icon, _) = match what {
+                Sure::Block => (format!("Block {name}?"), "They will no longer be able to call you or send you messages.", &icon::block, "Block"),
+                Sure::Clear => ("Clear this chat?".into(), "All its messages, also the starred ones, are deleted from your devices. This cannot be undone.", &icon::clear, "Clear chat"),
+                Sure::Delete => ("Delete this chat?".into(), "The chat and its messages are deleted from your devices. This cannot be undone.", &icon::trash, "Delete chat"),
+                Sure::Leave => (format!("Exit {name}?"), "Only the group's admins will be told.", &icon::logout, "Exit group"),
+            };
+            let card = MenuBody::dialog()
+                .push(heading(ask, p.ink), 22.0)
+                .push(preview(tell, p.ink_muted), 40.0)
+                .item(p, i, yes, M::Sure { chat: chat.clone(), what: *what })
+                .item(p, &icon::x, "Cancel", M::Menu(None));
+            stack![base, dismiss, container(show.on(card.panel(p), MIDDLE)).center(Fill)].into()
+        }
+        Menu::BulkDelete(ids) => {
+            let n = ids.len();
+            let ask = if n == 1 { "Delete 1 chat?".to_owned() } else { format!("Delete {n} chats?") };
+            let card = MenuBody::dialog()
+                .push(heading(ask, p.ink), 22.0)
+                .push(preview("These chats and their messages are deleted from your devices. This cannot be undone.", p.ink_muted), 40.0)
+                .item(p, &icon::trash, "Delete", M::BulkDelete(ids.clone()))
+                .item(p, &icon::x, "Cancel", M::Menu(None));
+            stack![base, dismiss, container(show.on(card.panel(p), MIDDLE)).center(Fill)].into()
+        }
         // Opened from a chat row's arrow or by right-click, at the pointer.
         Menu::Chat { id } => {
             let Some(c) = a.chat(id) else {
                 return stack![base, dismiss].into();
             };
+            let own = c.name.ends_with(" (You)");
             let mut body = MenuBody::new()
+                .item(
+                    p,
+                    &icon::info,
+                    if c.is_group() { "Group info" } else { "Contact info" },
+                    M::Menu(Some(Menu::Profile(id.clone()))),
+                )
                 .item(
                     p,
                     &icon::pin,
@@ -327,20 +364,19 @@ fn content(a: &App) -> Element<'_> {
                     &icon::archive,
                     if c.archived { "Unarchive" } else { "Archive" },
                     M::Flag(id.clone(), Flag::Archived(!c.archived)),
-                )
-                .item(
-                    p,
-                    &icon::belloff,
-                    if c.muted { "Unmute" } else { "Mute for 8 hours" },
-                    M::Flag(
-                        id.clone(),
-                        Flag::MutedUntil(if c.muted {
-                            0
-                        } else {
-                            chrono::Utc::now().timestamp() + 28800
-                        }),
-                    ),
                 );
+            if c.muted {
+                body = body.item(p, &icon::bell, "Unmute", M::Flag(id.clone(), Flag::MutedUntil(0)));
+            } else if !own {
+                body = body
+                    .item(
+                        p,
+                        &icon::belloff,
+                        "Mute for 8 hours",
+                        M::Flag(id.clone(), Flag::MutedUntil(chrono::Utc::now().timestamp() + 28_800)),
+                    )
+                    .item(p, &icon::belloff, "Mute always", M::Flag(id.clone(), Flag::MutedUntil(FOREVER)));
+            }
             if c.unread != 0 {
                 body = body.item(p, &icon::delivered, "Mark read", M::MarkRead(id.clone()));
             } else if c.last.is_some() {
@@ -348,6 +384,22 @@ fn content(a: &App) -> Element<'_> {
             }
             if a.thread.as_ref().is_some_and(|t| &t.chat == id) {
                 body = body.item(p, &icon::x, "Close chat", M::Close);
+            }
+            body = body.rule(p);
+            if c.is_group() {
+                body = body
+                    .item(p, &icon::clear, "Clear chat", M::Menu(Some(Menu::Sure { chat: id.clone(), what: Sure::Clear })))
+                    .item(p, &icon::logout, "Exit group", M::Menu(Some(Menu::Sure { chat: id.clone(), what: Sure::Leave })))
+                    .item(p, &icon::trash, "Delete chat", M::Menu(Some(Menu::Sure { chat: id.clone(), what: Sure::Delete })));
+            } else {
+                if c.blocked {
+                    body = body.item(p, &icon::block, "Unblock", M::Unblock(id.clone()));
+                } else if !own {
+                    body = body.item(p, &icon::block, "Block", M::Menu(Some(Menu::Sure { chat: id.clone(), what: Sure::Block })));
+                }
+                body = body
+                    .item(p, &icon::clear, "Clear chat", M::Menu(Some(Menu::Sure { chat: id.clone(), what: Sure::Clear })))
+                    .item(p, &icon::trash, "Delete chat", M::Menu(Some(Menu::Sure { chat: id.clone(), what: Sure::Delete })));
             }
             let (left, top, from) = at_pointer(a.menu_at, body.width(), body.h, a.size);
             stack![base, dismiss, anchored(top, left, show.on(body.panel(p), from))].into()
@@ -489,7 +541,7 @@ fn content(a: &App) -> Element<'_> {
             let left = if desktop { RAIL_W + a.list_width() } else { RAIL_W } + 12.0;
             stack![base, dismiss, anchored(top, left, show.on(tray, (0.0, 1.0)))].into()
         }
-        Menu::Thread | Menu::Info | Menu::Find | Menu::Disappearing | Menu::CallLink | Menu::Sure(_) => {
+        Menu::Thread | Menu::Info | Menu::Find | Menu::Disappearing | Menu::CallLink => {
             let Some(t) = &a.thread else {
                 return stack![base, dismiss].into();
             };
@@ -514,7 +566,6 @@ fn chat_popup<'a>(a: &'a App, t: &'a Thread, menu: &'a Menu, show: &Show) -> Ele
     let c = a.chat(&t.chat);
     let group = t.chat.ends_with("@g.us");
     let own = c.is_some_and(|c| c.name.ends_with(" (You)"));
-    let name = c.map_or_else(|| crate::store::number(&t.chat), |c| c.name.clone());
     let muted = c.is_some_and(|c| c.muted);
     let vanish = c.map_or(0, |c| c.disappearing);
     let blocked = c.is_some_and(|c| c.blocked);
@@ -548,14 +599,19 @@ fn chat_popup<'a>(a: &'a App, t: &'a Thread, menu: &'a Menu, show: &Show) -> Ele
                 .item(p, &icon::link, "Send call link", open(Menu::CallLink))
                 .rule(p);
             if group {
-                body = body.item(p, &icon::clear, "Clear chat", open(Menu::Sure(Sure::Clear))).item(p, &icon::logout, "Exit group", open(Menu::Sure(Sure::Leave)));
+                body = body
+                    .item(p, &icon::clear, "Clear chat", open(Menu::Sure { chat: t.chat.clone(), what: Sure::Clear }))
+                    .item(p, &icon::logout, "Exit group", open(Menu::Sure { chat: t.chat.clone(), what: Sure::Leave }))
+                    .item(p, &icon::trash, "Delete chat", open(Menu::Sure { chat: t.chat.clone(), what: Sure::Delete }));
             } else {
                 if blocked {
-                    body = body.item(p, &icon::block, "Unblock", M::Unblock);
+                    body = body.item(p, &icon::block, "Unblock", M::Unblock(t.chat.clone()));
                 } else if !own {
-                    body = body.item(p, &icon::block, "Block", open(Menu::Sure(Sure::Block)));
+                    body = body.item(p, &icon::block, "Block", open(Menu::Sure { chat: t.chat.clone(), what: Sure::Block }));
                 }
-                body = body.item(p, &icon::clear, "Clear chat", open(Menu::Sure(Sure::Clear))).item(p, &icon::trash, "Delete chat", open(Menu::Sure(Sure::Delete)));
+                body = body
+                    .item(p, &icon::clear, "Clear chat", open(Menu::Sure { chat: t.chat.clone(), what: Sure::Clear }))
+                    .item(p, &icon::trash, "Delete chat", open(Menu::Sure { chat: t.chat.clone(), what: Sure::Delete }));
             }
             let mut both = row![].spacing(4);
             if a.menu_more && !muted {
@@ -568,25 +624,7 @@ fn chat_popup<'a>(a: &'a App, t: &'a Thread, menu: &'a Menu, show: &Show) -> Ele
             }
             corner(both.push(body.panel(p)).into())
         }
-        Menu::Info => {
-            let person = t.chat.ends_with("@s.whatsapp.net");
-            let photo = button(avatar(p, &t.chat, &name, 96.0, a.avatar(&t.chat))).padding(0).style(flat(None, iced::Color::TRANSPARENT, p.ink, 48.0));
-            let at = iced::Point::new(a.size.0 / 2.0, a.size.1 / 2.0 - 90.0);
-            let photo = photo.on_press_maybe(a.avatars.known.contains_key(&t.chat).then(|| M::Panel(Do::View(t.chat.clone(), at))));
-            let mut about = column![photo, gap(1.0, 6.0), title(name, p.ink).align_x(Center)].spacing(4).align_x(Center).width(Fill);
-            if person {
-                about = about.push(body(crate::store::number(&t.chat), p.ink_muted));
-            }
-            let line = |i, label, value: &'a str| row![draw(i, 20.0, p.ink_muted), preview(label, p.ink).width(Fill), preview(value, p.ink_muted)].spacing(12).align_y(Center).padding(8);
-            let card = MenuBody::dialog()
-                .push(about, 170.0)
-                .rule(p)
-                .push(line(&icon::timer, "Disappearing messages", lasting(vanish)), MENU_ROW)
-                .push(line(&icon::belloff, "Notifications", if muted { "Muted" } else { "On" }), MENU_ROW)
-                .rule(p)
-                .item(p, &icon::x, "Close", M::Menu(None));
-            centre(card)
-        }
+        Menu::Info => centre(profile_dialog(a, &t.chat)),
         Menu::Find => {
             let (q, found) = &a.find;
             let input = text_input("Search in this chat", q).id(FIND).on_input(M::Find).size(15.0).padding([9, 14]).style(move |_, _| iced::widget::text_input::Style {
@@ -628,21 +666,6 @@ fn chat_popup<'a>(a: &'a App, t: &'a Thread, menu: &'a Menu, show: &Show) -> Ele
                 .item(p, &icon::phone, "Join a call link", open(Menu::JoinCall))
                 .item(p, &icon::x, "Cancel", M::Menu(None)),
         ),
-        Menu::Sure(what) => {
-            let (ask, tell, i, yes): (_, _, &'static Icon, _) = match what {
-                Sure::Block => (format!("Block {name}?"), "They will no longer be able to call you or send you messages.", &icon::block, "Block"),
-                Sure::Clear => ("Clear this chat?".into(), "All its messages, also the starred ones, are deleted from your devices. This cannot be undone.", &icon::clear, "Clear chat"),
-                Sure::Delete => ("Delete this chat?".into(), "The chat and its messages are deleted from your devices. This cannot be undone.", &icon::trash, "Delete chat"),
-                Sure::Leave => (format!("Exit {name}?"), "Only the group's admins will be told.", &icon::logout, "Exit group"),
-            };
-            centre(
-                MenuBody::dialog()
-                    .push(heading(ask, p.ink), 22.0)
-                    .push(preview(tell, p.ink_muted), 40.0)
-                    .item(p, i, yes, M::Sure(*what))
-                    .item(p, &icon::x, "Cancel", M::Menu(None)),
-            )
-        }
         _ => gap(0.0, 0.0),
     }
 }
@@ -680,6 +703,106 @@ fn join_popup<'a>(a: &'a App) -> Element<'a> {
         body = body.push(disabled, MENU_ROW);
     }
     body.item(p, &icon::x, "Cancel", M::Menu(None)).panel(p)
+}
+
+fn profile_dialog<'a>(a: &'a App, id: &'a str) -> MenuBody<'a> {
+    let p = a.p;
+    let c = a.chat(id);
+    let group = id.ends_with("@g.us");
+    let person = id.ends_with("@s.whatsapp.net");
+    let own = a.side.me.as_deref() == Some(id) || c.is_some_and(|c| c.name.ends_with(" (You)"));
+    let name = c.map_or_else(|| crate::store::number(id), |c| c.name.clone());
+    let muted = c.is_some_and(|c| c.muted);
+    let vanish = c.map_or(0, |c| c.disappearing);
+    let blocked = c.is_some_and(|c| c.blocked);
+
+    let photo = button(avatar(p, id, &name, 96.0, a.avatar(id))).padding(0).style(flat(None, iced::Color::TRANSPARENT, p.ink, 48.0));
+    let at = iced::Point::new(a.size.0 / 2.0, a.size.1 / 2.0 - 90.0);
+    let photo = photo.on_press_maybe(a.avatars.known.contains_key(id).then(|| M::Panel(Do::View(id.to_owned(), at))));
+    let mut about = column![photo, gap(1.0, 6.0), title(name, p.ink).align_x(Center)].spacing(4).align_x(Center).width(Fill);
+    if person {
+        about = about.push(body(crate::store::number(id), p.ink_muted));
+    }
+    let line = |i, label, value: &'a str| row![draw(i, 20.0, p.ink_muted), preview(label, p.ink).width(Fill), preview(value, p.ink_muted)].spacing(12).align_y(Center).padding(8);
+    let mut card = MenuBody::dialog()
+        .push(about, 170.0)
+        .rule(p)
+        .push(line(&icon::timer, "Disappearing messages", lasting(vanish)), MENU_ROW)
+        .push(line(&icon::belloff, "Notifications", if muted { "Muted" } else { "On" }), MENU_ROW);
+    if !own && !id.ends_with("@newsletter") {
+        let mut actions = row![
+            tool(p, &icon::chat, M::Open(id.to_owned())),
+        ].spacing(8).align_y(Center);
+        if !blocked && a.link == Link::Open {
+            actions = actions
+                .push(tool(p, &icon::phone, M::StartCall { chat: id.to_owned(), video: false }))
+                .push(tool(p, &icon::video, M::StartCall { chat: id.to_owned(), video: true }));
+        }
+        card = card.push(container(actions).center_x(Fill).padding([4, 0]), 48.0);
+    }
+    if group {
+        let members = a.store.group_people(id).unwrap_or_default();
+        if !members.is_empty() {
+            let count = members.len();
+            let mut list = column![].spacing(2).width(Fill);
+            for (mid, mname) in members {
+                let is_me = a.side.me.as_deref() == Some(mid.as_str());
+                let label_text = if is_me { "You".to_owned() } else { mname };
+                let row_ui = row![
+                    avatar(p, &mid, &label_text, 24.0, a.avatar(&mid)),
+                    preview(label_text, p.ink).width(Fill),
+                ].spacing(10).align_y(Center);
+                if is_me {
+                    list = list.push(container(row_ui).padding([6, 8]));
+                } else {
+                    list = list.push(button(row_ui).width(Fill).padding([6, 8]).on_press(M::Open(mid)).style(flat(None, p.surface_raised, p.ink, 10.0)));
+                }
+            }
+            let max_h = (count as f32 * 38.0).min(180.0);
+            card = card
+                .rule(p)
+                .push(container(meta(format!("{count} participants"), p.ink_muted)).padding([4, 8]), 24.0)
+                .push(container(scrollable(list).direction(thin()).style(scroll(p))).height(max_h), max_h);
+        }
+    }
+    card.rule(p).item(p, &icon::x, "Close", M::Menu(None))
+}
+
+fn status_dialog<'a>(a: &'a App, idx: usize) -> MenuBody<'a> {
+    let p = a.p;
+    let Some(s) = a.side.statuses.get(idx) else {
+        return MenuBody::dialog().item(p, &icon::x, "Close", M::Menu(None));
+    };
+    let ts_text = chrono::DateTime::from_timestamp(s.ts, 0)
+        .map_or_else(String::new, |t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+    let header_row = row![
+        avatar(p, &s.sender, &s.sender_name, 36.0, a.avatar(&s.sender)),
+        column![heading(&s.sender_name, p.ink), meta(ts_text, p.ink_muted)].spacing(2).width(Fill),
+    ].spacing(12).align_y(Center);
+
+    let mut card = MenuBody::dialog().push(container(header_row).padding([4, 8]), 52.0).rule(p);
+    if let Some(path) = &s.path && std::path::Path::new(path).is_file() && s.kind == "image" {
+        let img = iced::widget::image(iced::widget::image::Handle::from_path(path)).content_fit(iced::ContentFit::Contain);
+        card = card.push(container(img).center(Fill).padding(8), 220.0);
+    } else if matches!(s.kind.as_str(), "image" | "video" | "gif") && a.fetching.contains(&s.id) {
+        card = card.push(container(preview("Downloading status media…", p.ink_muted)).center(Fill).padding(16), 80.0);
+    }
+    if !s.text.trim().is_empty() {
+        card = card.push(container(body(&s.text, p.ink)).padding([8, 12]), 72.0);
+    } else if s.path.is_none() {
+        card = card.push(container(preview(format!("Status ({})", s.kind), p.ink_muted)).padding([8, 12]), 40.0);
+    }
+    card = card.rule(p);
+    if idx > 0 {
+        card = card.item(p, &icon::back, "Previous status", M::OpenStatus(idx - 1));
+    }
+    if idx + 1 < a.side.statuses.len() {
+        card = card.item(p, &icon::next, "Next status", M::OpenStatus(idx + 1));
+    }
+    if a.side.me.as_deref() != Some(s.sender.as_str()) {
+        card = card.item(p, &icon::chat, "Message contact", M::Open(s.sender.clone()));
+    }
+    card.item(p, &icon::x, "Close", M::Menu(None))
 }
 
 /// "Muted always", in the largest number the bridge can hold exactly.
@@ -1788,10 +1911,16 @@ fn thread(a: &App) -> Element<'_> {
     }
     let callable = a.chat(&t.chat).is_some_and(|c| !c.blocked && !c.name.ends_with(" (You)"));
     head = head.push(
-        row![avatar(p, &t.chat, who, 40.0, a.avatar(&t.chat)), label]
-            .spacing(15)
-            .align_y(Center)
-            .width(Fill),
+        button(
+            row![avatar(p, &t.chat, who, 40.0, a.avatar(&t.chat)), label]
+                .spacing(15)
+                .align_y(Center)
+                .width(Fill),
+        )
+        .padding([4, 6])
+        .width(Fill)
+        .on_press(M::Menu(Some(Menu::Info)))
+        .style(flat(None, p.surface_raised, p.ink, 12.0)),
     );
     if callable && a.link == Link::Open {
         head = head
@@ -2243,7 +2372,7 @@ fn thread(a: &App) -> Element<'_> {
         .spacing(4)
         .align_y(Center);
     } else if a.chat(&t.chat).is_some_and(|c| c.blocked) {
-        entry = row![container(preview("You blocked this contact.", p.ink_muted)).width(Fill).padding([0, 12]), button(strong("Unblock", p.accent)).padding([10, 16]).on_press(M::Unblock).style(flat(None, p.surface_raised, p.accent, 20.0))].align_y(Center);
+        entry = row![container(preview("You blocked this contact.", p.ink_muted)).width(Fill).padding([0, 12]), button(strong("Unblock", p.accent)).padding([10, 16]).on_press(M::Unblock(t.chat.clone())).style(flat(None, p.surface_raised, p.accent, 20.0))].align_y(Center);
     }
     let composer = container(composer.push(entry))
         .width(Fill)
