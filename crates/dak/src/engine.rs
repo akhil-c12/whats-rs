@@ -67,6 +67,7 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub enum Update {
     Link { state: Link, qr: Option<String> },
+    ShowWindow,
     Changed { chats: bool, in_chats: Vec<String>, merged: Vec<(String, String)> },
     Notify { chat: String, id: String },
     History(f64),

@@ -249,6 +249,7 @@ pub enum Message {
     /// The native window id, used for Windows taskbar call controls.
     WindowHandle(u64),
     CloseWindow(window::Id),
+    Quit,
     Window(Chrome),
 }
 
@@ -824,7 +825,7 @@ impl iced::Executor for Small {
     fn enter<R>(&self, f: impl FnOnce() -> R) -> R { let _g = self.0.enter(); f() }
 }
 
-pub fn run(store: Store, commands: UnboundedSender<Command>, updates: UnboundedReceiver<Update>) -> iced::Result {
+pub fn run(store: Store, commands: UnboundedSender<Command>, updates: UnboundedReceiver<Update>, background: bool) -> iced::Result {
     *UPDATES.lock().unwrap() = Some(updates);
     let boot = Mutex::new(Some((store, commands)));
     let icon = ::image::load_from_memory(include_bytes!("../../../assets/icon-64.png")).ok().and_then(|i| window::icon::from_rgba(i.to_rgba8().into_raw(), 64, 64).ok());
@@ -838,7 +839,12 @@ pub fn run(store: Store, commands: UnboundedSender<Command>, updates: UnboundedR
                 Some(id) => window::raw_id::<Message>(id).map(Message::WindowHandle),
                 None => Task::none(),
             });
-            (app, Task::batch([iced::system::theme().map(Message::System), watch, handle]))
+            let hide = if background {
+                window::oldest().then(|id| id.map_or_else(Task::none, |id| window::set_mode(id, window::Mode::Hidden)))
+            } else {
+                Task::none()
+            };
+            (app, Task::batch([iced::system::theme().map(Message::System), watch, handle, hide]))
         },
         App::update,
         view::view,
@@ -853,7 +859,7 @@ pub fn run(store: Store, commands: UnboundedSender<Command>, updates: UnboundedR
     .font(include_bytes!("../../../assets/fonts/Roboto-Bold.ttf").as_slice())
     .font(include_bytes!("../../../assets/fonts/Roboto-BoldItalic.ttf").as_slice())
     .default_font(widgets::REGULAR)
-    .window(window::Settings { size: iced::Size::new(1180.0, 760.0), min_size: Some(iced::Size::new(420.0, 480.0)), position: window::Position::Centered, icon, exit_on_close_request: false, decorations: !cfg!(windows), platform_specific: borderless(), ..Default::default() })
+    .window(window::Settings { size: iced::Size::new(1180.0, 760.0), min_size: Some(iced::Size::new(420.0, 480.0)), position: window::Position::Centered, icon, visible: !background, exit_on_close_request: false, decorations: !cfg!(windows), platform_specific: borderless(), ..Default::default() })
     .run()
 }
 
@@ -923,6 +929,7 @@ impl App {
                     keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Some(Message::MediaStep(-1)),
                     keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Some(Message::MediaStep(1)),
                     keyboard::Key::Character("k" | "n") if modifiers.command() => Some(Message::Key(Shortcut::Search)),
+                    keyboard::Key::Character("q") if modifiers.command() => Some(Message::Quit),
                     _ => None,
                 },
                 _ => None,
@@ -2193,7 +2200,16 @@ impl App {
                 self.windows_call.set_window(raw as isize);
                 self.sync_platform_call();
             }
-            Message::CloseWindow(id) => { self.save_draft(); return window::close(id); }
+            Message::CloseWindow(id) => {
+                self.save_draft();
+                self.focused = false;
+                self.share_presence();
+                return window::set_mode(id, window::Mode::Hidden);
+            }
+            Message::Quit => {
+                self.save_draft();
+                return iced::exit();
+            }
         }
         Task::none()
     }
@@ -2219,6 +2235,11 @@ impl App {
 
     fn engine(&mut self, u: Update) -> Task<Message> {
         match u {
+            Update::ShowWindow => {
+                return window::oldest().then(|id| {
+                    id.map_or_else(Task::none, |id| Task::batch([window::set_mode(id, window::Mode::Windowed), window::gain_focus(id)]))
+                });
+            }
             Update::Link { state, qr } => {
                 let already_open = self.link == Link::Open;
                 let dropped = already_open && state != Link::Open;

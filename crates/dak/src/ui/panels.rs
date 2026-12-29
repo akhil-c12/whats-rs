@@ -1100,7 +1100,7 @@ pub fn photo_head<'a>(a: &'a App, id: &'a str) -> Element<'a> {
 }
 
 /// The menu behind the list's three dots.
-pub fn app_menu() -> [Option<(&'static Icon, &'static str, M)>; 9] {
+pub fn app_menu() -> [Option<(&'static Icon, &'static str, M)>; 10] {
     [
         Some((&icon::add, "New group", M::Go(Screen::NewGroup))),
         Some((&icon::archive, "Archived", M::Filter(Filter::Archived))),
@@ -1111,6 +1111,7 @@ pub fn app_menu() -> [Option<(&'static Icon, &'static str, M)>; 9] {
         None,
         Some((&icon::lock, "App lock", M::Panel(Do::Lock))),
         Some((&icon::logout, "Log out", M::Menu(Some(Menu::LogOut)))),
+        Some((&icon::x, "Quit", M::Quit)),
     ]
 }
 
