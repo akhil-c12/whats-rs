@@ -38,6 +38,21 @@ impl TrayItem {
     }
 
     #[zbus(property)]
+    fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        let Ok(img) = ::image::load_from_memory(include_bytes!("../assets/icon-64.png")) else {
+            return vec![];
+        };
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width() as i32, rgba.height() as i32);
+        let mut argb = Vec::with_capacity((w * h * 4) as usize);
+        for px in rgba.pixels() {
+            let [r, g, b, a] = px.0;
+            argb.extend_from_slice(&[a, r, g, b]);
+        }
+        vec![(w, h, argb)]
+    }
+
+    #[zbus(property)]
     fn item_is_menu(&self) -> bool {
         false
     }
@@ -147,8 +162,19 @@ impl TrayMenu {
         }
     }
 
+    fn event_group(&self, events: Vec<(i32, String, Value<'_>, u32)>) -> Vec<i32> {
+        for (id, event_id, data, ts) in events {
+            self.event(id, &event_id, data, ts);
+        }
+        vec![]
+    }
+
     fn about_to_show(&self, _id: i32) -> bool {
         false
+    }
+
+    fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
+        (vec![], vec![])
     }
 }
 
