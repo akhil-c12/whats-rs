@@ -1651,7 +1651,7 @@ impl App {
             }
             Message::Panel(act) => return self.panel(act),
             Message::Engine(u) => return self.engine(u),
-            Message::Go(s) => return self.go(s),
+            Message::Go(s) => { self.side.active_status = None; return self.go(s); }
             Message::Open(id) => return self.open(id),
             Message::Close => { self.save_draft(); self.composer = Default::default(); self.thread = None; self.thread_scroll.reset(); self.thread_glide.stop(); self.draft = text_editor::Content::new(); self.menu = None; return self.pump_avatars(); }
             Message::Search(q) => {
@@ -1968,7 +1968,7 @@ impl App {
                     {
                         self.tell(Command::Download { chat: "status@broadcast".into(), id: s.id.clone() });
                     }
-                    self.menu = Some(Menu::Status(idx));
+                    self.side.active_status = Some(idx);
                 }
             }
             Message::JoinCall { link, video } => {
@@ -2239,6 +2239,10 @@ impl App {
                 return window::oldest().then(|id| {
                     id.map_or_else(Task::none, |id| Task::batch([window::set_mode(id, window::Mode::Windowed), window::gain_focus(id)]))
                 });
+            }
+            Update::Quit => {
+                self.save_draft();
+                return iced::exit();
             }
             Update::Link { state, qr } => {
                 let already_open = self.link == Link::Open;

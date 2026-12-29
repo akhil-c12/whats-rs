@@ -1875,10 +1875,72 @@ fn system_notice<'a>(p: &'static Palette, m: &crate::store::MessageRow) -> Eleme
 fn thread(a: &App) -> Element<'_> {
     let p = a.p;
     let Some(t) = &a.thread else {
+        if a.screen == Screen::Updates
+            && let Some(idx) = a.side.active_status
+            && let Some(s) = a.side.statuses.get(idx)
+        {
+            let ts_text = chrono::DateTime::from_timestamp(s.ts, 0)
+                .map_or_else(String::new, |t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+            let head = container(
+                row![
+                    avatar(p, &s.sender, &s.sender_name, 40.0, a.avatar(&s.sender)),
+                    column![line(&s.sender_name, 16.0, 21.0, MEDIUM, p.ink), meta(ts_text, p.ink_muted)].spacing(0).width(Fill),
+                    tool(p, &icon::x, M::Go(Screen::Updates)),
+                ]
+                .spacing(12)
+                .align_y(Center),
+            )
+            .width(Fill)
+            .height(64.0)
+            .padding([0, 16])
+            .style(move |_| fill(p.surface, 0.0));
+
+            let stage: Element = if let Some(path) = &s.path
+                && std::path::Path::new(path).is_file()
+                && s.kind == "image"
+            {
+                let img = iced::widget::image(iced::widget::image::Handle::from_path(path)).content_fit(iced::ContentFit::Contain);
+                container(img).center(Fill).padding(24).into()
+            } else if matches!(s.kind.as_str(), "image" | "video" | "gif") && a.fetching.contains(&s.id) {
+                container(body("Downloading status media…", p.ink_muted)).center(Fill).into()
+            } else if !s.text.trim().is_empty() {
+                container(
+                    boxed(container(title(&s.text, p.ink).align_x(Center)).padding(32).max_width(520.0), p.surface_raised, 18.0),
+                )
+                .center(Fill)
+                .into()
+            } else {
+                container(body(format!("Status ({})", s.kind), p.ink_muted)).center(Fill).into()
+            };
+
+            let mut nav = row![].spacing(10).align_y(Center);
+            if idx > 0 {
+                nav = nav.push(tool(p, &icon::back, M::OpenStatus(idx - 1)));
+            }
+            if idx + 1 < a.side.statuses.len() {
+                nav = nav.push(tool(p, &icon::next, M::OpenStatus(idx + 1)));
+            }
+            if a.side.me.as_deref() != Some(s.sender.as_str()) {
+                nav = nav.push(
+                    button(row![draw(&icon::chat, 18.0, p.ink), preview("Message contact", p.ink)].spacing(8).align_y(Center))
+                        .padding([10, 16])
+                        .on_press(M::Open(s.sender.clone()))
+                        .style(flat(Some(p.surface_raised), p.line, p.ink, 20.0)),
+                );
+            }
+            let foot = container(nav).center_x(Fill).padding([12, 16]);
+            return boxed(column![head, stage, foot].height(Fill), p.ground, 0.0).width(Fill).height(Fill).into();
+        }
+        let (heading_txt, sub_txt) = match a.screen {
+            Screen::Updates => ("Updates", "Select a status update or channel on the left to view it here."),
+            Screen::Communities => ("Communities", "Select a community group on the left to open its messages."),
+            Screen::Calls => ("Calls", "Start a voice or video call from a chat, or create or join a call link."),
+            _ => ("whats-rs", "Select a chat to start messaging"),
+        };
         return boxed(
             column![
-                display("whats-rs", p.ink),
-                body("Select a chat to start messaging", p.ink_muted)
+                display(heading_txt, p.ink),
+                body(sub_txt, p.ink_muted)
             ]
             .spacing(10)
             .align_x(Center),

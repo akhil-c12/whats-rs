@@ -759,9 +759,18 @@ pub fn notify(title: String, body: String, sound: bool, photo: Option<PathBuf>) 
         #[cfg(windows)]
         show_message_toast(&title, &body, sound, photo);
         #[cfg(not(windows))]
-        let _ = (sound, photo);
+        let _ = sound;
         #[cfg(target_os = "linux")]
-        let _ = std::process::Command::new("notify-send").args(["--app-name=whats-rs", "--", &title, &body]).status();
+        {
+            let mut cmd = std::process::Command::new("notify-send");
+            cmd.args(["--app-name=WhatsApp", "--category=im.received"]);
+            if let Some(icon) = photo.as_deref().filter(|p| p.is_file()) {
+                cmd.arg("--icon").arg(icon);
+            } else {
+                cmd.args(["--icon", "whatsapp"]);
+            }
+            let _ = cmd.args(["--", &title, &body]).status();
+        }
         #[cfg(target_os = "macos")]
         let _ = std::process::Command::new("osascript")
             .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", &title, &body])

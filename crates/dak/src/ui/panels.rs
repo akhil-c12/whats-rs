@@ -80,6 +80,7 @@ pub struct Side {
     pub statuses: Vec<crate::store::StatusItem>,
     pub channels: Vec<crate::store::ChannelRow>,
     pub channel_link: String,
+    pub active_status: Option<usize>,
     blocked: Vec<(String, String)>,
     portrait: Option<image::Handle>,
     pub hits: Hits,
@@ -801,6 +802,22 @@ fn starred(a: &App) -> Element<'_> {
     sheet(a, "Starred messages".into(), c)
 }
 
+fn sidebar_tab<'a>(a: &'a App, heading_text: String, body_col: iced::widget::Column<'a, M>) -> Element<'a> {
+    let p = a.p;
+    let head = container(row![title(heading_text, p.ink).width(Fill)].align_y(Center))
+        .width(Fill)
+        .height(64.0)
+        .padding([0, 20])
+        .align_y(Center);
+    column![
+        head,
+        scrollable(container(body_col).padding([4, 10]).width(Fill)).height(Fill).direction(thin()).style(scroll(p)),
+    ]
+    .width(Fill)
+    .height(Fill)
+    .into()
+}
+
 fn when(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0).map_or_else(String::new, |t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
 }
@@ -841,7 +858,7 @@ fn calls_panel(a: &App) -> Element<'_> {
             c = c.push(item);
         }
     }
-    sheet(a, "Calls".into(), c)
+    sidebar_tab(a, "Calls".into(), c)
 }
 
 fn updates_panel(a: &App) -> Element<'_> {
@@ -890,7 +907,7 @@ fn updates_panel(a: &App) -> Element<'_> {
         ].spacing(12).align_y(Center);
         c = c.push(button(row_ui).width(Fill).padding([8, 10]).on_press(M::Open(ch.id.clone())).style(flat(None, p.surface_raised, p.ink, 12.0)));
     }
-    sheet(a, "Updates".into(), c)
+    sidebar_tab(a, "Updates".into(), c)
 }
 
 fn communities_panel(a: &App) -> Element<'_> {
@@ -919,7 +936,7 @@ fn communities_panel(a: &App) -> Element<'_> {
         }
         c = c.push(boxed(iced::widget::Space::new().height(1), p.line, 0.0).width(Fill));
     }
-    sheet(a, "Communities".into(), c)
+    sidebar_tab(a, "Communities".into(), c)
 }
 
 fn new_group(a: &App) -> Element<'_> {

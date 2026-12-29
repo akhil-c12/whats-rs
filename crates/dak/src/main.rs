@@ -39,6 +39,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
         }
     }
+    #[cfg(target_os = "linux")]
+    dak::tray::spawn(ui_tx.clone());
     let (command_tx, command_rx) = unbounded_channel();
     let config = engine::Config::locate(data.clone());
     let tidy_data = data.clone();
